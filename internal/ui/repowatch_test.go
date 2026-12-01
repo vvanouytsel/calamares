@@ -117,6 +117,27 @@ func TestAFinishedRunOfAWatchedRepoLeavesAfterTwoHours(t *testing.T) {
 	}
 }
 
+func TestAFailedRunOfAWatchedRepoIsToldOnceEvenAfterItLeaves(t *testing.T) {
+	sent := 0
+	sendNotification = func(string, string, string) error { sent++; return nil }
+	t.Cleanup(func() { sendNotification = notifyWithLink })
+	a := repoWatchApp(t, config.RepoWatch{})
+	a.repoWatch("acme/webshop").since = time.Now().Add(-5 * time.Hour)
+	pollWebshop(a, webshopRun(42, ciFile, "main", "completed", "failure", time.Now().Add(-90*time.Minute)))
+	twoHoursLater := webshopRun(42, ciFile, "main", "completed", "failure", time.Now().Add(-3*time.Hour))
+	a.watches[42].run = twoHoursLater
+	for range 3 {
+		a.dropOldFromRepo(time.Now())
+		pollWebshop(a, twoHoursLater)
+		if _, ok := a.watches[42]; ok {
+			t.Fatal("a run that finished over two hours ago came back with the next read of its repo")
+		}
+	}
+	if sent != 1 {
+		t.Errorf("%d notifications for one failed run, want 1", sent)
+	}
+}
+
 func TestLowerWOnARepoPicksTheWorkflowsAndBranchesToWatch(t *testing.T) {
 	withGitHub(t, map[string]string{"/repos/acme/webshop/actions/workflows": `{"workflows":[{"id":1,"name":"CI","path":".github/workflows/ci.yml"},{"id":2,"name":"Nightly","path":".github/workflows/nightly.yml"}]}`})
 	a := apiApp(t)

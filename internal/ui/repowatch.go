@@ -119,7 +119,8 @@ func (a *App) handleRepoWatchPolled(m repoWatchPolledMsg) tea.Cmd {
 		if _, known := a.watches[r.ID]; known || a.unwatched[r.ID] || !w.Matches(r.Path, r.HeadBranch, def) {
 			continue
 		}
-		if !r.Active() && !r.CreatedAt.After(st.since) {
+		// One that finished before the watch, or so long ago that dropOldFromRepo took it off again, was told already.
+		if !r.Active() && (!r.CreatedAt.After(st.since) || time.Since(r.UpdatedAt) > keepFinishedFromRepo) {
 			continue
 		}
 		nw := &watch{repo: m.repo, run: r, since: time.Now(), fromRepo: true}
