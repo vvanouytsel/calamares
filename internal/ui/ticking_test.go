@@ -9,7 +9,7 @@ import (
 	"github.com/vvanouytsel/calamares/internal/gh"
 )
 
-// tickingApp is on the list of pull requests, with three of them.
+// tickingApp is on the pull requests that wait for your review, three of them.
 func tickingApp(t *testing.T) (*App, *pullsView) {
 	a := apiApp(t)
 	now := time.Now()
@@ -20,6 +20,7 @@ func tickingApp(t *testing.T) (*App, *pullsView) {
 	}
 	a.st.prsState.at = now
 	a.setTab(tabPulls)
+	pressKeys(a, tea.KeyMsg{Type: tea.KeyTab})
 	_ = a.View()
 	return a, a.roots[tabPulls].(*pullsView)
 }

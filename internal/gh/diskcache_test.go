@@ -104,7 +104,7 @@ func TestMyPullRequestsListsReviewRequestsThenYoursThenTheRestOnce(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if more {
+	if more[WhyReview] || more[WhyYours] || more[WhyInvolved] {
 		t.Errorf("searches without a next page found no more")
 	}
 	var got []string

@@ -216,6 +216,7 @@ func (v *timeView) explain(a *App) []explanation {
 
 func (v *pullsView) Explain(a *App) explained {
 	items := []explanation{
+		{"Created · To review · Involved", "the pull requests you opened, the ones that ask for your review, and the others you take part in; tab switches"},
 		{"N to review", "pull requests that wait for your review; d sets one aside until it changes"},
 		{"N failing", "pull requests with a failing check"},
 		{"N ready to merge", "approved, checks green and no conflicts"},

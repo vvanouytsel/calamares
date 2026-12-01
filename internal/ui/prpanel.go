@@ -21,10 +21,15 @@ func prReady(pr gh.PullRequest) bool {
 
 type prStats struct{ review, failing, ready, drafts int }
 
+// stats counts the list on display; your review requests count across your
+// own list, so the views of it all say how many wait for you.
 func (v *pullsView) stats(a *App) prStats {
 	var s prStats
+	if v.repo == "" {
+		s.review = v.waitingForYou(a)
+	}
 	for _, pr := range v.list(a) {
-		if a.prWaits(pr) {
+		if v.repo != "" && a.prWaits(pr) {
 			s.review++
 		}
 		if pr.Checks.Failed > 0 {

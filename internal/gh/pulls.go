@@ -145,16 +145,17 @@ var myPRsQuery = mineQuery("MyPullRequests", myPRSearches, "pr", prFields, "")
 // MyPullRequests returns the open pull requests that concern you: those
 // waiting for your review, then yours, then others you're involved in.
 // One GraphQL request, and one more per 30 for a search with more than 30,
-// up to 100 each; more says a search found more than that.
-func (c *Client) MyPullRequests(ctx context.Context) (prs []PullRequest, more bool, err error) {
+// up to 100 each; more says, by Why, which searches found more than that.
+func (c *Client) MyPullRequests(ctx context.Context) (prs []PullRequest, more map[string]bool, err error) {
 	var data struct {
 		Review   searchPage[prNode] `json:"review"`
 		Authored searchPage[prNode] `json:"authored"`
 		Involved searchPage[prNode] `json:"involved"`
 	}
 	if err := allowPartial(c.GraphQL(ctx, myPRsQuery, nil, &data)); err != nil {
-		return nil, false, err
+		return nil, nil, err
 	}
+	more = map[string]bool{}
 	seen := map[string]bool{}
 	var out []PullRequest
 	for i, group := range []struct {
@@ -162,7 +163,7 @@ func (c *Client) MyPullRequests(ctx context.Context) (prs []PullRequest, more bo
 		why  string
 	}{{data.Review, WhyReview}, {data.Authored, WhyYours}, {data.Involved, WhyInvolved}} {
 		nodes, more1 := readRest(ctx, c, myPRSearches[i], "pr", prFields, group.page)
-		more = more || more1
+		more[group.why] = more1
 		for _, n := range nodes {
 			if n.Number == 0 || seen[n.URL] {
 				continue

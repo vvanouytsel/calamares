@@ -20,7 +20,24 @@ type pullsView struct {
 	// A repo's list is kept here; your own list lives in the store.
 	prs []gh.PullRequest
 	loadState
+	// view is the view of your own list on display, with a table each, so a
+	// view keeps its filter and ticks while you look at another.
+	view   int
+	tables []*Table
 }
+
+// pullViews are the views of your own list: the pull requests you opened,
+// the ones that ask for your review, and the others you take part in.
+var pullViews = []string{"Created", "To review", "Involved"}
+
+const (
+	pullsCreated = iota
+	pullsToReview
+	pullsInvolved
+)
+
+// pullViewWhy is why a pull request is in each view of your own list.
+var pullViewWhy = []string{gh.WhyYours, gh.WhyReview, gh.WhyInvolved}
 
 // pullsLiveEvery is how often a list of pull requests refreshes while live.
 const pullsLiveEvery = time.Minute
@@ -35,16 +52,35 @@ func (m repoPullsMsg) viewID() int { return m.id }
 
 func newPullsView(a *App, repo string) *pullsView {
 	v := &pullsView{id: a.newID(), repo: repo}
+	if repo != "" {
+		v.t = newPullsTable(false, true)
+		var prs []gh.PullRequest
+		if at, ok := a.client.Recall(v.snapshot(), &prs); ok {
+			v.prs, v.at = prs, at
+		}
+		return v
+	}
+	for i := range pullViews {
+		// What you created is yours, so its author column stays hidden; author: still filters.
+		v.tables = append(v.tables, newPullsTable(true, i != pullsCreated))
+	}
+	v.t = v.tables[pullsCreated]
+	return v
+}
+
+// newPullsTable is a table of pull requests: with their repo for your own
+// list, or with their branch for the list of one repo.
+func newPullsTable(ownList, showAuthor bool) *Table {
 	var cols []Column
-	if repo == "" {
-		cols = append(cols, Column{Title: "ROLE", Help: "why it is on your list: your review is asked (reviewer), you wrote it (author), or you take part in it (involved)"}, Column{Title: "REPO", Max: 30, Flex: true, MidCut: true, Help: "the repository"})
+	if ownList {
+		cols = append(cols, Column{Title: "REPO", Max: 30, Flex: true, MidCut: true, Help: "the repository"})
 	}
 	cols = append(cols,
 		Column{Title: "#", Right: true, Help: "its number"},
 		Column{Title: "TITLE", Max: 60, Flex: true, Below: true},
-		Column{Title: "AUTHOR", Max: 20, Flex: true, Drop: 2, Help: "who opened it"},
+		Column{Title: "AUTHOR", Max: 20, Flex: true, Drop: 2, Hidden: !showAuthor, Help: "who opened it"},
 	)
-	if repo != "" {
+	if !ownList {
 		cols = append(cols, Column{Title: "BRANCH", Max: 30, Flex: true, Drop: 1, Help: "the branch it would merge"})
 	}
 	cols = append(cols,
@@ -52,16 +88,10 @@ func newPullsView(a *App, repo string) *pullsView {
 		Column{Title: "REVIEW", Help: "where the review stands: needs review, approved, changes requested or draft"},
 		Column{Title: "UPDATED", Right: true, Min: 3, Help: "how long ago it last changed"},
 	)
-	v.t = newTable(cols...)
-	v.t.Tickable = true
-	v.t.Empty = "Loading pull requests…"
-	if repo != "" {
-		var prs []gh.PullRequest
-		if at, ok := a.client.Recall(v.snapshot(), &prs); ok {
-			v.prs, v.at = prs, at
-		}
-	}
-	return v
+	t := newTable(cols...)
+	t.Tickable = true
+	t.Empty = "Loading pull requests…"
+	return t
 }
 
 func (v *pullsView) snapshot() string { return repoPullsSnapshot(v.repo) }
@@ -79,33 +109,33 @@ func (v *pullsView) Crumb() string {
 func (v *pullsView) Init(a *App) tea.Cmd { return nil }
 
 func (v *pullsView) list(a *App) []gh.PullRequest {
-	if v.repo == "" {
-		return a.st.prs
+	if v.repo != "" {
+		return v.prs
 	}
-	return v.prs
+	var out []gh.PullRequest
+	for _, pr := range a.st.prs {
+		if pr.Why == pullViewWhy[v.view] {
+			out = append(out, pr)
+		}
+	}
+	return out
 }
 
-func (v *pullsView) Updated(a *App) time.Time {
-	if v.repo == "" {
-		return a.st.prsState.at
+// state is how reading the list went.
+func (v *pullsView) state(a *App) *loadState {
+	if v.repo != "" {
+		return &v.loadState
 	}
-	return v.at
+	return &a.st.prsState
 }
 
-func (v *pullsView) Loading(a *App) bool {
-	if v.repo == "" {
-		return a.st.prsState.busy
-	}
-	return v.busy
-}
+func (v *pullsView) Updated(a *App) time.Time { return v.state(a).at }
+
+func (v *pullsView) Loading(a *App) bool { return v.state(a).busy }
 
 // Refresh reads the list again: when asked, or every minute while live.
 func (v *pullsView) Refresh(a *App, force bool) tea.Cmd {
-	state := &v.loadState
-	if v.repo == "" {
-		state = &a.st.prsState
-	}
-	if !force && !state.waited(pullsLiveEvery) {
+	if !force && !v.state(a).waited(pullsLiveEvery) {
 		return nil
 	}
 	if v.repo == "" {
@@ -272,13 +302,14 @@ func (v *pullsView) Keys(a *App) []Binding {
 	}
 	pr, ok := v.selected(a)
 	if !ok {
-		return grouped("PULL REQUESTS", v.newKeys(a, append(append(pre, v.tickKeys()...), filterHint, a.twoLineKey(), v.t.moveKeys())...)...)
+		return grouped("PULL REQUESTS", v.newKeys(a, append(append(append(pre, v.tickKeys()...), v.viewKeys(a)...), filterHint, a.twoLineKey(), v.t.moveKeys())...)...)
 	}
 	bs := append(pre, Binding{Keys: []string{"enter", "right"}, Label: "enter", Desc: "open", Do: do(func() tea.Cmd { return a.push(newPRView(a, pr.Repo, pr.Number)) })})
 	bs = append(bs, a.prKeys(pr.Repo, pr.Number, pr.Title)...)
 	bs = append(bs, a.prAsideBinding(pr), a.personKey(pr.Author))
 	bs = append(bs, Binding{Keys: []string{"o"}, Desc: "open in browser", Help: "open in the browser", Do: do(func() tea.Cmd { return a.openURL(pr.URL) })})
 	bs = append(bs, v.tickKeys()...)
+	bs = append(bs, v.viewKeys(a)...)
 	bs = append(bs,
 		filterHint,
 		a.twoLineKey(),
@@ -288,32 +319,45 @@ func (v *pullsView) Keys(a *App) []Binding {
 	return grouped("PULL REQUESTS", v.newKeys(a, bs...)...)
 }
 
+// viewKeys switch between the views of your own list.
+func (v *pullsView) viewKeys(a *App) []Binding {
+	if v.repo != "" {
+		return nil
+	}
+	return []Binding{viewKeys("next view", "next view", "PULL REQUESTS", func(d int) tea.Cmd {
+		v.view = (v.view + d + len(pullViews)) % len(pullViews)
+		v.t = v.tables[v.view]
+		v.rebuild(a)
+		return nil
+	})}
+}
+
 func (v *pullsView) rebuild(a *App) {
 	now := time.Now()
 	var rows []Row
 	for _, pr := range v.list(a) {
-		checks := checksCell(pr.Checks)
-		review := reviewCell(pr)
+		aside := v.view == pullsToReview && a.prAside(pr)
+		title, review := sWhite.Render(pr.Title), reviewCell(pr)
+		if aside {
+			title, review = sDim.Render(pr.Title), Cell{Text: "set aside", Styled: sDim.Render("set aside")}
+		}
 		cells := []Cell{}
 		if v.repo == "" {
-			cells = append(cells, whyCell(pr.Why, a.prAside(pr)), iconText("repo", a.short(pr.Repo), false))
+			cells = append(cells, iconText("repo", a.short(pr.Repo), false))
 		}
 		num := fmt.Sprintf("#%d", pr.Number)
 		cells = append(cells,
 			Cell{Text: num, Styled: sGold.Render(num)},
-			Cell{Text: icon("pr") + pr.Title, Styled: prIcon("OPEN", pr.Draft) + sWhite.Render(pr.Title)},
+			Cell{Text: icon("pr") + pr.Title, Styled: prIcon("OPEN", pr.Draft) + title},
 			iconCell("user", pr.Author, sText, cTeal),
 		)
 		if v.repo != "" {
 			cells = append(cells, iconText("branch", pr.Branch, false))
 		}
-		cells = append(cells, checks, review, steelCell(age(pr.UpdatedAt, now), false))
+		cells = append(cells, checksCell(pr.Checks), review, steelCell(age(pr.UpdatedAt, now), false))
 		rows = append(rows, Row{Key: prKey(pr), Kind: KOK, Cells: cells})
 	}
-	v.t.Empty = "Nothing is waiting for your review."
-	if v.repo != "" {
-		v.t.Empty = "No open pull requests in this repo."
-	}
+	v.t.Empty = v.emptyText()
 	switch {
 	case v.Loading(a) && len(rows) == 0:
 		v.t.Empty = "Loading pull requests…"
@@ -323,26 +367,20 @@ func (v *pullsView) rebuild(a *App) {
 	v.t.SetRows(rows)
 }
 
-func (v *pullsView) loadErr(a *App) error {
-	if v.repo == "" {
-		return a.st.prsState.err
+// emptyText says why the list on display has nothing in it.
+func (v *pullsView) emptyText() string {
+	switch {
+	case v.repo != "":
+		return "No open pull requests in this repo."
+	case v.view == pullsToReview:
+		return "Nothing is waiting for your review."
+	case v.view == pullsInvolved:
+		return "No open pull requests of others that involve you."
 	}
-	return v.err
+	return "You have no open pull requests."
 }
 
-// whyCell says what you are to the pull request: its reviewer, its author, or
-// involved in it.
-func whyCell(why string, aside bool) Cell {
-	switch {
-	case why == gh.WhyReview && aside:
-		return iconCell("eye", "reviewer", sDim, cDim)
-	case why == gh.WhyReview:
-		return iconCell("eye", "reviewer", sWait, cWait)
-	case why == gh.WhyYours:
-		return iconCell("pencil", "author", sWhite, cSteel)
-	}
-	return iconCell("at", "involved", sDim, cDim)
-}
+func (v *pullsView) loadErr(a *App) error { return v.state(a).err }
 
 // tintCell is a cell in the colour of a status, crisp: no block behind it.
 func tintCell(k Kind, text string) Cell {
@@ -407,10 +445,42 @@ func (v *pullsView) Render(a *App, w, h int) string {
 	if st.drafts > 0 {
 		chips = append(chips, sDim.Render(fmt.Sprintf("%d draft", st.drafts)))
 	}
+	subtitle := []string{"open, created by you", "open, awaiting your review", "open, involving you"}[v.view]
 	return listWithPanel(a, w, h,
-		[]string{screenTitleMore("pr", "Pull requests", "open, involving you", v.t.Len(), a.st.prsMore, chips, w), head},
+		[]string{screenTitleMore("pr", "Pull requests", subtitle, v.t.Len(), a.st.prsMore[pullViewWhy[v.view]], chips, w), viewStrip(v.stripItems(a), v.view, w), head},
 		func(lw, lh int) string { return v.t.Render(lw, lh) },
 		func(pw, ph int) []string { return v.panel(a, pw, ph) })
+}
+
+// stripItems are the views of your own list with how many each holds; To
+// review is in the waiting colour while one waits for you.
+func (v *pullsView) stripItems(a *App) []stripItem {
+	items := make([]stripItem, len(pullViews))
+	for k, name := range pullViews {
+		items[k] = stripItem{Label: name, Icon: []string{"pencil", "eye", "at"}[k]}
+		n := 0
+		for _, pr := range a.st.prs {
+			if pr.Why == pullViewWhy[k] {
+				n++
+			}
+		}
+		items[k].Count = countMore(n, a.st.prsMore[pullViewWhy[k]])
+	}
+	if v.waitingForYou(a) > 0 {
+		items[pullsToReview].St = &sWait
+	}
+	return items
+}
+
+// waitingForYou counts your review requests you haven't set aside.
+func (v *pullsView) waitingForYou(a *App) int {
+	n := 0
+	for _, pr := range a.st.prs {
+		if a.prWaits(pr) {
+			n++
+		}
+	}
+	return n
 }
 
 // prKeys are the keys that act on a pull request, shared by every screen

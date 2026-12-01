@@ -64,7 +64,7 @@ func TestAPageThatFailsKeepsWhatWasReadAndSaysThereIsMore(t *testing.T) {
 			"authored":{"nodes":[]},"involved":{"nodes":[]}}}`)
 	})
 	prs, more, err := c.MyPullRequests(context.Background())
-	if err != nil || len(prs) != 1 || !more {
-		t.Errorf("got %d pull requests, more %v, err %v; want the 1 read, more, no error", len(prs), more, err)
+	if err != nil || len(prs) != 1 || !more[WhyReview] || more[WhyYours] {
+		t.Errorf("got %d pull requests, more %v, err %v; want the 1 read, more review requests only, no error", len(prs), more, err)
 	}
 }

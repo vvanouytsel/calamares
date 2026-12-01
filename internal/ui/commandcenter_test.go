@@ -143,7 +143,7 @@ func TestHeaderSaysHowOldTheDataIs(t *testing.T) {
 func TestPullRequestListOpensThePullRequest(t *testing.T) {
 	withGitHub(t, map[string]string{"/graphql": prDetail})
 	a := apiApp(t)
-	a.st.prs = []gh.PullRequest{{Number: 12, Title: "feat: deploy", Repo: "o/r", Why: gh.WhyReview}}
+	a.st.prs = []gh.PullRequest{{Number: 12, Title: "feat: deploy", Repo: "o/r", Why: gh.WhyYours}}
 	a.st.prsState.at = time.Now()
 	drive(a, a.setTab(tabPulls), 5*time.Second)
 	_ = a.View()
@@ -222,10 +222,11 @@ func TestTickedPullRequestsAreApprovedTogether(t *testing.T) {
 	a := apiApp(t)
 	now := time.Now()
 	for i := 1; i <= 3; i++ {
-		a.st.prs = append(a.st.prs, gh.PullRequest{Repo: "acme/web", Number: i, Title: fmt.Sprint("change ", i), UpdatedAt: now.Add(-time.Duration(i) * time.Hour)})
+		a.st.prs = append(a.st.prs, gh.PullRequest{Repo: "acme/web", Number: i, Title: fmt.Sprint("change ", i), Why: gh.WhyReview, UpdatedAt: now.Add(-time.Duration(i) * time.Hour)})
 	}
 	v := newPullsView(a, "")
 	a.stack = append(a.stack, v)
+	pressKeys(a, tea.KeyMsg{Type: tea.KeyTab})
 	_ = a.View()
 	pressKeys(a, runes("J"))
 	ticked := v.marked(a)
@@ -250,5 +251,41 @@ func TestTickedPullRequestsAreApprovedTogether(t *testing.T) {
 	}
 	if len(v.t.Marks()) != 0 {
 		t.Errorf("the ticks should go once they were acted on")
+	}
+}
+
+// pullsApp is on the Pull requests tab with one pull request of each kind.
+func pullsApp(t *testing.T) (*App, *pullsView) {
+	a := apiApp(t)
+	a.me = "you"
+	a.st.prs = []gh.PullRequest{
+		{Repo: "acme/webshop", Number: 57, Title: "Pay by invoice", Author: "robin", Why: gh.WhyReview, URL: "u57"},
+		{Repo: "acme/api", Number: 61, Title: "fix: round prices", Author: "you", Why: gh.WhyYours, URL: "u61"},
+		{Repo: "acme/docs", Number: 12, Title: "docs: onboarding", Author: "alex", Why: gh.WhyInvolved, URL: "u12"},
+	}
+	a.st.prsState.at = time.Now()
+	drive(a, a.setTab(tabPulls), 5*time.Second)
+	return a, a.roots[tabPulls].(*pullsView)
+}
+
+func shownPRs(a *App, v *pullsView) []int {
+	_ = a.View()
+	var out []int
+	for _, pr := range v.list(a) {
+		out = append(out, pr.Number)
+	}
+	return out
+}
+
+func TestPullRequestsOpensOnTheOnesYouCreatedAndTabShowsTheRest(t *testing.T) {
+	a, v := pullsApp(t)
+	for _, want := range []int{61, 57, 12, 61} {
+		if got := shownPRs(a, v); len(got) != 1 || got[0] != want {
+			t.Errorf("view %s shows %v, want #%d", pullViews[v.view], got, want)
+		}
+		press(a, "tab")
+	}
+	if out := ansi.Strip(a.View()); !strings.Contains(out, "To review 1") || strings.Contains(out, "Others") {
+		t.Errorf("the strip should hold Created, To review and Involved:\n%s", out)
 	}
 }

@@ -55,7 +55,7 @@ type store struct {
 	startChecked map[int64]time.Time
 
 	prs      []gh.PullRequest
-	prsMore  bool // a search found more than the 100 it reads
+	prsMore  map[string]bool // by Why, the searches that found more than the 100 they read
 	prsState loadState
 
 	issues      gh.IssuesOfMine
@@ -155,7 +155,7 @@ type stApproverMsg struct {
 }
 type stPRsMsg struct {
 	prs  []gh.PullRequest
-	more bool
+	more map[string]bool
 	err  error
 }
 type stIssuesMsg struct {
