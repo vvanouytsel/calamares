@@ -63,6 +63,15 @@ type Person struct {
 	// your open pull requests that ask for theirs.
 	ForYou  []PersonPR
 	ForThem []PersonPR
+	// Open are all the pull requests they have open, up to 100. Done are the
+	// ones they opened that were merged or closed, ever, as far as read: the
+	// most recently updated first, DoneNext the cursor of the page after them,
+	// "" once all are read.
+	Open     []PersonPR
+	Done     []PersonPR
+	DoneNext string
+	// OpenCount, MergedCount and ClosedCount are how many of each GitHub holds.
+	OpenCount, MergedCount, ClosedCount int
 }
 
 // validLogin is what a GitHub login looks like; a bot ends in [bot], and an
@@ -86,7 +95,8 @@ const personPRFields = `fragment personPR on PullRequest {
   repository { nameWithOwner }
 }`
 
-const personQuery = `query Person($login: String!, $opened: String!, $reviewed: String!, $issues: String!, $forYou: String!, $forThem: String!) {
+const personQuery = `query Person($login: String!, $opened: String!, $reviewed: String!, $issues: String!, $forYou: String!, $forThem: String!,
+    $open: String!, $done: String!, $merged: String!) {
   user(login: $login) { login name }
   opened: search(query: $opened, type: ISSUE, first: 50) { nodes { ...personPR } }
   reviewed: search(query: $reviewed, type: ISSUE, first: 30) { nodes { ...personPR
@@ -95,8 +105,39 @@ const personQuery = `query Person($login: String!, $opened: String!, $reviewed: 
     number title url state createdAt closedAt repository { nameWithOwner } } } }
   forYou: search(query: $forYou, type: ISSUE, first: 20) { nodes { ...personPR } }
   forThem: search(query: $forThem, type: ISSUE, first: 20) { nodes { ...personPR } }
+  open: search(query: $open, type: ISSUE, first: 100) { issueCount nodes { ...personPR } }
+  done: search(query: $done, type: ISSUE, first: 50) { issueCount pageInfo { hasNextPage endCursor } nodes { ...personPR } }
+  merged: search(query: $merged, type: ISSUE, first: 1) { issueCount }
 }
 ` + personPRFields
+
+const personDoneQuery = `query PersonDone($q: String!, $after: String!) {
+  search(query: $q, type: ISSUE, first: 50, after: $after) { pageInfo { hasNextPage endCursor } nodes { ...personPR } }
+}
+` + personPRFields
+
+// personDoneSearch finds the pull requests who opened that were merged or closed.
+func personDoneSearch(who string) string {
+	return fmt.Sprintf("is:pr is:closed author:%s sort:updated-desc", who)
+}
+
+// donePage is a page of the merged or closed pull requests of a person.
+type donePage struct {
+	IssueCount int `json:"issueCount"`
+	PageInfo   struct {
+		HasNextPage bool   `json:"hasNextPage"`
+		EndCursor   string `json:"endCursor"`
+	} `json:"pageInfo"`
+	Nodes []personPRNode `json:"nodes"`
+}
+
+// next is the cursor of the page after p, "" for the last.
+func (p donePage) next() string {
+	if p.PageInfo.HasNextPage {
+		return p.PageInfo.EndCursor
+	}
+	return ""
+}
 
 type personPRNode struct {
 	Number      int       `json:"number"`
@@ -160,6 +201,9 @@ func (c *Client) PersonActivity(ctx context.Context, login string, since time.Ti
 		"issues":   fmt.Sprintf("is:issue author:%s created:>=%s sort:created-desc", who, day),
 		"forYou":   fmt.Sprintf("is:pr is:open author:%s review-requested:@me sort:updated-desc", who),
 		"forThem":  fmt.Sprintf("is:pr is:open author:@me review-requested:%s sort:updated-desc", who),
+		"open":     fmt.Sprintf("is:pr is:open author:%s archived:false sort:updated-desc", who),
+		"done":     personDoneSearch(who),
+		"merged":   fmt.Sprintf("is:pr is:merged author:%s", who),
 	}
 	var data struct {
 		User *struct {
@@ -183,13 +227,23 @@ func (c *Client) PersonActivity(ctx context.Context, login string, since time.Ti
 		} `json:"issues"`
 		ForYou  struct{ Nodes []personPRNode } `json:"forYou"`
 		ForThem struct{ Nodes []personPRNode } `json:"forThem"`
+		Open    struct {
+			IssueCount int            `json:"issueCount"`
+			Nodes      []personPRNode `json:"nodes"`
+		} `json:"open"`
+		Done   donePage `json:"done"`
+		Merged struct {
+			IssueCount int `json:"issueCount"`
+		} `json:"merged"`
 	}
 	// A bot is no user, so user is null for one; the searches still answer.
 	if err := allowPartial(c.GraphQL(ctx, personQuery, vars, &data)); err != nil {
 		return Person{}, err
 	}
 	p := Person{Login: login, Opened: prsOf(data.Opened.Nodes), Reviewed: prsOf(data.Reviewed.Nodes),
-		ForYou: prsOf(data.ForYou.Nodes), ForThem: prsOf(data.ForThem.Nodes)}
+		ForYou: prsOf(data.ForYou.Nodes), ForThem: prsOf(data.ForThem.Nodes),
+		Open: prsOf(data.Open.Nodes), Done: prsOf(data.Done.Nodes), DoneNext: data.Done.next(),
+		OpenCount: data.Open.IssueCount, MergedCount: data.Merged.IssueCount, ClosedCount: max(data.Done.IssueCount-data.Merged.IssueCount, 0)}
 	if data.User != nil && !strings.HasSuffix(login, "[bot]") { // a bot's name without [bot] may be someone else
 		p.Name = data.User.Name
 	}
@@ -205,6 +259,23 @@ func (c *Client) PersonActivity(ctx context.Context, login string, since time.Ti
 	}
 	p.Commits = commits
 	return p, nil
+}
+
+// PersonDonePullRequests reads the next page of the merged or closed pull
+// requests login opened, after the cursor a read before gave: one GraphQL
+// request. next is the cursor of the page after it, "" once all are read.
+func (c *Client) PersonDonePullRequests(ctx context.Context, login, after string) (prs []PersonPR, next string, err error) {
+	if !ValidLogin(login) {
+		return nil, "", fmt.Errorf("%q is not a GitHub login", login)
+	}
+	var data struct {
+		Search donePage `json:"search"`
+	}
+	vars := map[string]any{"q": personDoneSearch(searchName(login)), "after": after}
+	if err := allowPartial(c.GraphQL(ctx, personDoneQuery, vars, &data)); err != nil {
+		return nil, "", err
+	}
+	return prsOf(data.Search.Nodes), data.Search.next(), nil
 }
 
 // personCommits searches the commits who wrote since day. GitHub searches

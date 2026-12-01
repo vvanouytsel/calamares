@@ -32,6 +32,13 @@ func personApp(t *testing.T) (*App, *personView) {
 			{Repo: "acme/webshop", SHA: "bbbbbbb2", Message: "test: weekends", At: now.Add(-42 * time.Minute)},
 		},
 		ForYou: []gh.PersonPR{{Repo: "acme/webshop", Number: 57, Title: "feat: delivery estimates", State: "OPEN"}},
+		Open: []gh.PersonPR{
+			{Repo: "acme/webshop", Number: 57, Title: "feat: delivery estimates", State: "OPEN", CreatedAt: now.Add(-12 * time.Minute)},
+			{Repo: "acme/docs", Number: 14, Title: "docs: release notes", State: "OPEN", Draft: true, CreatedAt: now.Add(-41 * 24 * time.Hour)},
+		},
+		Done:      []gh.PersonPR{{Repo: "acme/handbook", Number: 54, Title: "docs: onboarding page", State: "MERGED", MergedAt: now.Add(-5 * time.Hour)}},
+		DoneNext:  "d2",
+		OpenCount: 2, MergedCount: 61, ClosedCount: 9,
 	}
 	a.stack = append(a.stack, v)
 	return a, v
@@ -49,9 +56,50 @@ func TestAPersonPageListsWhatTheyDidNewestFirst(t *testing.T) {
 		t.Errorf("activity:\n got %s\nwant %s", got, want)
 	}
 	wantAll(t, out, "Sam Kimura", "@sam · last 14 days, in repos you can see", "1 awaiting your review", "1 failed run", "1 merged",
-		"Activity 6", "Pull requests 2", "Runs 1", "Commits 2", "Reviews 1", "Issues 1", "AGE", "WHAT", "REPO", "TITLE")
+		"Activity 6", "Pull requests 72", "Runs 1", "Commits 2", "Reviews 1", "Issues 1", "AGE", "WHAT", "REPO", "TITLE")
 	if strings.Contains(out, "opened #48") {
 		t.Errorf("a pull request opened before the 14 days should only show for what happened since")
+	}
+}
+
+func TestAPersonsPullRequestsAreAllTheyOpenedOpenOnesFirst(t *testing.T) {
+	a, v := personApp(t)
+	press(a, "tab")
+	out := ansi.Strip(a.View())
+	var whats []string
+	for _, e := range v.rows {
+		whats = append(whats, e.whatCell().Text)
+	}
+	if got := strings.Join(whats, ", "); got != "open #57, draft #14, merged #54" {
+		t.Errorf("Pull requests should list the open ones, also the old draft, then the merged or closed: %s", got)
+	}
+	wantAll(t, out, "@sam · 2 open · 61 merged · 9 closed, in repos you can see", "Pull requests 72")
+	press(a, "u")
+	if _ = a.View(); len(v.rows) != 1 || v.rows[0].ref != "#57" {
+		t.Errorf("u should keep the one that asks for your review: %+v", v.rows)
+	}
+}
+
+func TestMovingToTheBottomOfAPersonsPullRequestsReadsTheNextPage(t *testing.T) {
+	fake := withGitHub(t, map[string]string{"/graphql": `{"data":{"search":{"pageInfo":{"hasNextPage":false},"nodes":[
+		{"number":31,"title":"fix: currency rounding","state":"MERGED","repository":{"nameWithOwner":"acme/webshop"}},
+		{"number":54,"title":"docs: onboarding page","state":"MERGED","repository":{"nameWithOwner":"acme/handbook"}}]}}}`})
+	a, v := personApp(t)
+	press(a, "tab")
+	_ = a.View()
+	press(a, "down")
+	if _ = a.View(); fake.count("/graphql") != 1 || len(v.p.Done) != 2 || v.p.DoneNext != "" {
+		t.Fatalf("near the bottom the next page should be read once: %d requests, %d done, next %q", fake.count("/graphql"), len(v.p.Done), v.p.DoneNext)
+	}
+	press(a, "down", "down")
+	if fake.count("/graphql") != 1 {
+		t.Errorf("with every page read, moving should read nothing more: %d requests", fake.count("/graphql"))
+	}
+	fresh := v.p
+	fresh.Done, fresh.DoneNext = fresh.Done[:1], "d2"
+	v.Update(a, personMsg{id: v.id, p: fresh})
+	if len(v.p.Done) != 2 || v.p.DoneNext != "" {
+		t.Errorf("reading the person again should keep the pages read: %d done, next %q", len(v.p.Done), v.p.DoneNext)
 	}
 }
 

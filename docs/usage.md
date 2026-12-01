@@ -25,7 +25,10 @@ There are seven places, always visible at the top:
   title counts their pull requests awaiting your review, their failed runs and what they merged. **Activity** lists it
   all, newest first: the pull requests and issues they opened, merged or closed, their runs and how they went, the
   commits they pushed (a line per repo and day) and their reviews; the other views list one kind each, Commits a line
-  per commit. GitHub searches commits only on default branches. `u` keeps only what involves you: their pull requests
+  per commit. **Pull requests** is not bound to the 14 days: it lists every pull request they opened, the open ones
+  first (up to 100), then the merged and closed ones, most recently updated first, 50 at a time; moving to the bottom
+  reads the next 50. Its title says how many are open, merged and closed. GitHub searches commits only on default
+  branches. `u` keeps only what involves you: their pull requests
   that ask for your review, and their reviews of yours. The panel shows the line under the cursor, the review
   requests between you (theirs for you, yours for them), what they did in each repository and their activity per day.
   It is read with one GraphQL query and one commit search when you open it, and again after 5 minutes; runs come

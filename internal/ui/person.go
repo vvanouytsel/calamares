@@ -42,6 +42,8 @@ type personView struct {
 	p    gh.Person
 	rows []personEntry
 	loadState
+	// done is how reading the next page of their merged or closed pull requests goes.
+	done loadState
 }
 
 // personEntry is one line of a person's page.
@@ -71,6 +73,15 @@ type personMsg struct {
 }
 
 func (m personMsg) viewID() int { return m.id }
+
+type personDoneMsg struct {
+	id   int
+	prs  []gh.PersonPR
+	next string
+	err  error
+}
+
+func (m personDoneMsg) viewID() int { return m.id }
 
 func newPersonView(a *App, login string) *personView {
 	v := &personView{id: a.newID(), login: login}
@@ -120,13 +131,56 @@ func (v *personView) Update(a *App, msg tea.Msg) tea.Cmd {
 		if msg.err != nil {
 			return a.flashCmd(nError, "Could not read what "+v.login+" did: "+msg.err.Error())
 		}
-		v.p = msg.p
+		v.p = keepDoneRead(v.p, msg.p)
+		return nil
+	case personDoneMsg:
+		v.done.end(msg.err)
+		if msg.err != nil {
+			return a.flashCmd(nError, "Could not read more pull requests of "+v.login+": "+msg.err.Error())
+		}
+		v.p.Done, v.p.DoneNext = appendNewPRs(v.p.Done, msg.prs), msg.next
 		return nil
 	case tea.KeyMsg:
 		cmd, _ := a.press(v.Keys(a), msg.String())
 		return cmd
 	}
 	return nil
+}
+
+// loadMoreDone reads the next page of their merged or closed pull requests.
+func (v *personView) loadMoreDone(a *App) tea.Cmd {
+	if v.p.DoneNext == "" || !v.done.begin() {
+		return nil
+	}
+	id, login, after := v.id, v.login, v.p.DoneNext
+	return func() tea.Msg {
+		prs, next, err := a.client.PersonDonePullRequests(context.Background(), login, after)
+		return personDoneMsg{id, prs, next, err}
+	}
+}
+
+// keepDoneRead is fresh with the older merged or closed pull requests of old
+// still listed, so reading the person again doesn't take back the pages you
+// scrolled to.
+func keepDoneRead(old, fresh gh.Person) gh.Person {
+	if len(old.Done) > len(fresh.Done) && strings.EqualFold(old.Login, fresh.Login) {
+		fresh.Done, fresh.DoneNext = appendNewPRs(fresh.Done, old.Done), old.DoneNext
+	}
+	return fresh
+}
+
+// appendNewPRs adds to prs the ones of more it doesn't hold yet.
+func appendNewPRs(prs, more []gh.PersonPR) []gh.PersonPR {
+	seen := map[string]bool{}
+	for _, p := range prs {
+		seen[fmt.Sprintf("%s#%d", p.Repo, p.Number)] = true
+	}
+	for _, p := range more {
+		if !seen[fmt.Sprintf("%s#%d", p.Repo, p.Number)] {
+			prs = append(prs, p)
+		}
+	}
+	return prs
 }
 
 // name is how the page calls the person: their name when GitHub has one.
@@ -203,6 +257,49 @@ func (v *personView) entries(a *App, now time.Time) []personEntry {
 	return out
 }
 
+// pullEntries are every pull request they opened, a line each: the open
+// ones, then the merged or closed ones as far as read. With mine, only those
+// that ask for your review.
+func (v *personView) pullEntries() []personEntry {
+	forYou := map[string]bool{}
+	for _, p := range v.p.ForYou {
+		forYou[fmt.Sprintf("%s#%d", p.Repo, p.Number)] = true
+	}
+	var out []personEntry
+	for _, list := range [][]gh.PersonPR{v.p.Open, v.p.Done} {
+		for i := range list {
+			p := &list[i]
+			key := fmt.Sprintf("%s#%d", p.Repo, p.Number)
+			if v.mine && !forYou[key] {
+				continue
+			}
+			e := personEntry{key: "pr " + key, at: p.CreatedAt, kind: personPulls, verb: "open", k: KOK, repo: p.Repo,
+				ref: fmt.Sprintf("#%d", p.Number), text: p.Title, url: p.URL, pr: p}
+			switch {
+			case p.State == "MERGED":
+				e.verb, e.merged, e.at = "merged", true, p.MergedAt
+			case p.State == "CLOSED":
+				e.verb, e.k, e.at = "closed", KFail, p.ClosedAt
+			case forYou[key]:
+				e.k = KWait
+			case p.Draft:
+				e.verb, e.k = "draft", KSkip
+			}
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// pullCount is how many pull requests they opened: all GitHub holds, or the
+// ones listed when only those involving you show.
+func (v *personView) pullCount() string {
+	if total := v.p.OpenCount + v.p.MergedCount + v.p.ClosedCount; total > 0 && !v.mine {
+		return thousands(total)
+	}
+	return fmt.Sprint(len(v.pullEntries()))
+}
+
 // commitEntries puts the commits pushed to one repo on one day on a line:
 // "pushed 3 commits".
 func (v *personView) commitEntries() []personEntry {
@@ -270,8 +367,11 @@ func (a *App) ciRepoNames() []string {
 // shown are the entries of the view on display; the Commits view has a line
 // per commit.
 func (v *personView) shown(all []personEntry) []personEntry {
-	if v.view == personActivity {
+	switch v.view {
+	case personActivity:
 		return all
+	case personPulls:
+		return v.pullEntries()
 	}
 	var out []personEntry
 	for _, e := range all {
@@ -304,7 +404,12 @@ func (v *personView) sync(a *App) {
 		}})
 	}
 	v.t.Empty = "Nothing in the last 14 days, in the repos you can see."
-	if v.mine {
+	switch {
+	case v.view == personPulls && v.mine:
+		v.t.Empty = "None of their open pull requests asks for your review."
+	case v.view == personPulls:
+		v.t.Empty = "No pull requests in the repos you can see."
+	case v.mine:
 		v.t.Empty = "Nothing between you and " + v.login + " in the last 14 days."
 	}
 	switch {
@@ -363,7 +468,14 @@ func (v *personView) Keys(a *App) []Binding {
 			return nil
 		}),
 		Binding{Help: "open " + login + "'s profile on GitHub", Do: do(func() tea.Cmd { return a.openURL(a.client.WebURL(login)) })},
-		filterHint, v.t.moveKeys(),
+		filterHint,
+		moveBinding("", func(k string) tea.Cmd {
+			v.t.handleNav(k)
+			if v.view == personPulls && v.t.Cursor() >= v.t.Len()-3 {
+				return v.loadMoreDone(a)
+			}
+			return nil
+		}),
 	)
 	return grouped("A PERSON", bs...)
 }
@@ -429,9 +541,15 @@ func (v *personView) Render(a *App, w, h int) string {
 			items[i].Count = notReadYet
 		}
 	}
+	if !(v.busy && v.at.IsZero()) {
+		items[personPulls].Count = v.pullCount()
+	}
 	scope := "@" + v.login + " · last 14 days, in repos you can see"
-	if v.view == personCommits {
+	switch v.view {
+	case personCommits:
 		scope = "@" + v.login + " · last 14 days, on default branches of repos you can see"
+	case personPulls:
+		scope = fmt.Sprintf("@%s · %d open · %s merged · %s closed, in repos you can see", v.login, v.p.OpenCount, thousands(v.p.MergedCount), thousands(v.p.ClosedCount))
 	}
 	if v.mine {
 		scope += " · involving you"

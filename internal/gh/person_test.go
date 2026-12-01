@@ -28,11 +28,22 @@ func TestPersonActivityReadsWhatSomeoneDidInOneQueryAndOneSearch(t *testing.T) {
 			"reviewed":{"nodes":[{"number":61,"title":"fix: refunds","state":"OPEN","author":{"login":"robin"},"repository":{"nameWithOwner":"acme/payments"},"reviews":{"nodes":[{"state":"APPROVED","submittedAt":"2026-11-10T07:00:00Z"}]}}]},
 			"issues":{"nodes":[{"number":33,"title":"Refund webhook times out","state":"OPEN","createdAt":"2026-11-09T07:00:00Z","repository":{"nameWithOwner":"acme/payments"}}]},
 			"forYou":{"nodes":[{"number":57,"title":"feat: delivery estimates","state":"OPEN","repository":{"nameWithOwner":"acme/webshop"}}]},
-			"forThem":{"nodes":[]}}}`))
+			"forThem":{"nodes":[]},
+			"open":{"issueCount":2,"nodes":[{"number":57,"title":"feat: delivery estimates","state":"OPEN","repository":{"nameWithOwner":"acme/webshop"}},
+				{"number":14,"title":"docs: release notes","state":"OPEN","isDraft":true,"createdAt":"2026-09-01T08:00:00Z","repository":{"nameWithOwner":"acme/docs"}}]},
+			"done":{"issueCount":70,"pageInfo":{"hasNextPage":true,"endCursor":"d2"},"nodes":[{"number":31,"title":"fix: currency rounding","state":"MERGED","repository":{"nameWithOwner":"acme/webshop"}}]},
+			"merged":{"issueCount":61}}}`))
 	})
 	p, err := c.PersonActivity(t.Context(), "sam", time.Date(2026, 10, 28, 12, 0, 0, 0, time.UTC))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if len(p.Open) != 2 || len(p.Done) != 1 || p.DoneNext != "d2" || p.OpenCount != 2 || p.MergedCount != 61 || p.ClosedCount != 9 {
+		t.Errorf("all their pull requests: %d open, %d done, next %q, counts %d %d %d; want 2, 1, d2, 2 open 61 merged 9 closed",
+			len(p.Open), len(p.Done), p.DoneNext, p.OpenCount, p.MergedCount, p.ClosedCount)
+	}
+	if vars["open"] != "is:pr is:open author:sam archived:false sort:updated-desc" || vars["done"] != "is:pr is:closed author:sam sort:updated-desc" {
+		t.Errorf("searches for all their pull requests: %v / %v", vars["open"], vars["done"])
 	}
 	if hits.Load() != 2 {
 		t.Errorf("%d requests, want one query and one commit search", hits.Load())
@@ -94,5 +105,23 @@ func TestOrgMembersReadsEveryOrganizationPageByPage(t *testing.T) {
 		if got[i] != want[i] {
 			t.Errorf("member %d = %+v, want %+v", i, got[i], want[i])
 		}
+	}
+}
+
+func TestPersonDonePullRequestsReadsTheNextPage(t *testing.T) {
+	var vars map[string]any
+	c, _ := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var req struct{ Variables map[string]any }
+		_ = json.Unmarshal(body, &req)
+		vars = req.Variables
+		_, _ = w.Write([]byte(`{"data":{"search":{"pageInfo":{"hasNextPage":false},"nodes":[{"number":12,"title":"chore: bump go","state":"CLOSED","repository":{"nameWithOwner":"acme/api"}}]}}}`))
+	})
+	prs, next, err := c.PersonDonePullRequests(t.Context(), "dependabot[bot]", "d2")
+	if err != nil || len(prs) != 1 || prs[0].State != "CLOSED" || next != "" {
+		t.Fatalf("got %+v, next %q, err %v; want #12 closed and no page after", prs, next, err)
+	}
+	if vars["after"] != "d2" || vars["q"] != "is:pr is:closed author:app/dependabot sort:updated-desc" {
+		t.Errorf("asked %v", vars)
 	}
 }
